@@ -471,6 +471,99 @@ class AdListTests(UiCase):
         expect(rows.first).to_contain_text("Brand new ad")
 
 
+class ThumbnailTests(UiCase):
+    media_key = test_api_e2e.MEDIA_KEY
+
+    def setUp(self):
+        super().setUp()
+        self.create_login()
+        self.lookups = []
+        self.page.on("request", lambda request: urllib.parse.urlsplit(request.url).path
+                     == "/accounts/42/images/lookup" and self.lookups.append(request.url))
+
+    def thumb(self, ad_id, tag=""):
+        return self.page.locator(f"#ad-{ad_id} .thumb {tag}".strip())
+
+    def test_rows_show_the_image_or_the_video_first_frame(self):
+        image_hash = self.upload_via_api("images", real_png(), filename="a.png",
+                                         image_name="Hero")["hash"]
+        video_id = self.upload_via_api("videos", self.webm(), filename="v.webm",
+                                       name="Promo")["id"]
+        self.page.route("https://cdn.example.com/**", lambda route: route.fulfill(
+            body=real_png(b"link"), content_type="image/png"))
+        self.publish_via_api("Image ad text", image_hash=image_hash)
+        self.publish_via_api("Video ad text", video_id=video_id)
+        self.publish_via_api("Link ad text")
+        self.sign_in()
+        image = self.thumb(1, "img")
+        expect(image).to_have_attribute(
+            "src", re.compile(rf"/accounts/42/media/images/{image_hash}\?exp="))
+        expect(image).to_have_js_property("naturalWidth", 1)
+        expect(image).to_have_attribute("alt", "")
+        # The media cell names the media, so the thumbnail is hidden from screen readers.
+        expect(self.thumb(1)).to_have_attribute("aria-hidden", "true")
+        video = self.thumb(2, "video")
+        expect(video).to_have_attribute(
+            "src", re.compile(r"/accounts/42/media/videos/\w+\?exp=\d+&sig=\w+#t=0\.5$"))
+        # A decoded frame from 0.5 s in, drawn without playing, sound, or controls. The fixture's
+        # first frame is transparent, so an opaque pixel shows the thumbnail is not frame 0.
+        self.page.wait_for_function("video => video.readyState >= 2", arg=video.element_handle())
+        self.assertEqual(video.evaluate("v => [v.paused, v.muted, v.controls, v.currentTime]"),
+                         [True, True, False, 0.5])
+        self.assertEqual(video.evaluate("""v => { const c = document.createElement("canvas");
+            c.width = c.height = 4; const g = c.getContext("2d"); g.drawImage(v, 0, 0, 4, 4);
+            return g.getImageData(1, 1, 1, 1).data[3]; }"""), 255)
+        link = self.thumb(3, "img")
+        expect(link).to_have_attribute("src", LINK)
+        expect(link).to_have_js_property("naturalWidth", 1)
+        self.assertEqual(self.lookups, [])  # Every item came from the media lists.
+
+    def test_media_beyond_the_listed_page_is_looked_up(self):
+        hashes = [self.upload_via_api("images", real_png(b"%d" % index),
+                                      filename=f"{index}.png")["hash"] for index in range(26)]
+        status, page = call("GET", f"{self.url}/accounts/42/images?limit=25", token=self.token)
+        self.assertEqual(status, 200, page)
+        # The one image the UI's first page (25) of the image list leaves out.
+        [unlisted] = set(hashes) - {image["hash"] for image in page["data"]}
+        self.publish_via_api("Unlisted image ad", image_hash=unlisted)
+        self.sign_in()
+        expect(self.thumb(1, "img")).to_have_js_property("naturalWidth", 1)
+        self.assertEqual(len(self.lookups), 1)
+
+    def test_an_expired_url_is_fetched_again(self):
+        image_hash = self.upload_via_api("images", real_png(), filename="a.png")["hash"]
+        self.publish_via_api("Image ad text", image_hash=image_hash)
+        failed = []
+
+        def first_fails(route):
+            if failed:
+                route.continue_()
+            else:
+                failed.append(route.request.url)
+                route.fulfill(status=404)
+        self.page.route("**/media/images/**", first_fails)
+        self.sign_in()
+        expect(self.thumb(1, "img")).to_have_js_property("naturalWidth", 1)
+        self.assertEqual((len(failed), len(self.lookups)), (1, 1))
+
+    def test_media_that_never_loads_leaves_an_empty_box_after_one_retry(self):
+        # A PNG header with no image data: served, but no browser can decode it.
+        image_hash = self.upload_via_api("images", png(), filename="a.png")["hash"]
+        self.publish_via_api("Broken image ad", image_hash=image_hash)
+        loads = []
+        self.page.on("requestfinished", lambda request: "/media/images/" in request.url
+                     and loads.append(request.url))
+        self.sign_in()
+        for _ in range(50):  # The listed URL, then the looked-up one.
+            if len(loads) >= 2:
+                break
+            self.page.wait_for_timeout(100)
+        expect(self.thumb(1, "img")).to_have_count(0)
+        expect(self.thumb(1)).to_be_visible()
+        self.page.wait_for_timeout(300)  # Long enough for a third attempt, if there were one.
+        self.assertEqual((len(loads), len(self.lookups)), (2, 1))
+
+
 class ShareLinkTests(UiCase):
     media_key = test_api_e2e.MEDIA_KEY
     context_options = {"permissions": ["clipboard-read", "clipboard-write"]}

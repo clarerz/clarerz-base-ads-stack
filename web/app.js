@@ -392,6 +392,46 @@ function adMedia(ad) {
   return `Image ${(image && image.image_name) || `${ad.image_hash.slice(0, 8)}…`}`;
 }
 
+// The ad's image or its video's first frame, decorative since the media cell names it. Media
+// not on a loaded page, and signed URLs that expired, are fetched again once; then the box
+// stays empty.
+function thumbnail(ad) {
+  const kind = ad.video_id !== null ? "video" : "image";
+  const key = kind === "video" ? String(ad.video_id) : ad.image_hash;
+  const box = node("span", "thumb");
+  box.setAttribute("aria-hidden", "true");
+  let refetched = false;
+  const show = (url) => {
+    if (!url) return;
+    const media = node(kind === "image" ? "img" : "video");
+    if (kind === "image") {
+      media.alt = "";
+    } else {
+      media.muted = true;
+      media.preload = "metadata";  // Enough to draw the first frame.
+    }
+    media.addEventListener("error", () => { media.remove(); refetch(); });
+    // Videos often open on a blank or faded-in frame, so the thumbnail is from 0.5 s in (a
+    // media fragment: never sent to the server, so the signed URL is unchanged).
+    media.src = kind === "video" ? `${url}#t=0.5` : url;
+    box.replaceChildren(media);
+  };
+  const refetch = async () => {
+    if (refetched) return;
+    refetched = true;
+    try {
+      const item = await lookupMedia(kind, key);
+      if (box.isConnected) show(item.preview_url);  // Not if the row was re-rendered meanwhile.
+    } catch (error) {
+      sessionEnded(error);  // Otherwise the box stays empty.
+    }
+  };
+  const known = MEDIA[kind].known.get(key);
+  if (known) show(known.preview_url);
+  else refetch();
+  return box;
+}
+
 function adCells(ad) {
   const cell = (tag, text) => {
     const element = document.createElement(tag);
@@ -411,7 +451,7 @@ function adCells(ad) {
   preview.type = "button";
   preview.setAttribute("aria-label", `Preview ad #${ad.id}`);
   preview.addEventListener("click", () => openPreview(ad.id));
-  return [link, time, cell("span", adMedia(ad)), text, preview];
+  return [thumbnail(ad), link, time, cell("span", adMedia(ad)), text, preview];
 }
 
 function addAd(ad, atTop = false) {

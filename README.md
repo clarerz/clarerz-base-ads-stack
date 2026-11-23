@@ -306,7 +306,10 @@ does not.
 
 **The page.** Images and videos are listed separately (25 per page) and either can be
 selected as an ad's media, or an image link entered instead. The account's ads are
-listed newest first, 10 per page. Upload progress, duplicate uploads (409), and API
+listed newest first, 10 per page, each with a thumbnail of its image or a frame from 0.5 s
+into its video. Thumbnails use the media's signed `preview_url`; one that fails to load (an
+expired URL) or whose media is not on a loaded page is looked up once, then left as an
+empty box, as it is without `ADS_MEDIA_KEY`. Upload progress, duplicate uploads (409), and API
 errors are shown next to the relevant field; a 401 returns to sign-in. Pages are served
 with a CSP that allows only this server's script, style, and connections, and server
 values are inserted as text only. The exact policy is `default-src 'none'; script-src 'self';
@@ -615,7 +618,7 @@ They are adapted from the original task's behavior tests for the canonical API;
 benchmark isolation, API discovery, and reward reporting are omitted.
 Additional checks cover the object API, custom rules, custom publishing stages,
 injected image storage and clocks, and compatibility with existing SQLite data.
-The standard-library suite has 148 tests (237 with the HTTP API suites, 303 with the
+The standard-library suite has 148 tests (237 with the HTTP API suites, 307 with the
 browser tests), including boundary cases, storage failures, rollback,
 schema migrations, concurrent SQLite ad ID allocation and registry writes, token
 and ownership enforcement, size limits, and ad, video, and image listings. See
